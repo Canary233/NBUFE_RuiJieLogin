@@ -1,32 +1,70 @@
 #!/bin/sh
+
 id=""
 password=""
 service="default"
-queryString=""
-interface="wan"
-captiveReturnCode=$(curl -s -I -m 10 -o /dev/null -s -w %{http_code} http://www.google.cn/generate_204)
+interface=""
 
-if [ "${captiveReturnCode}" = "204" ]; then
-    echo -n "You have successfully certified!"
-else
-    loginPageURL=$(curl -s "http://www.google.cn/generate_204" | awk -F \' '{print $2}')
-    loginURL=$(echo ${loginPageURL} | awk -F \? '{print $1}')
-    loginURL="${loginURL/index.jsp/InterFace.do?method=login}"
-    queryString="${queryString//&/%2526}"
-    queryString="${queryString//=/%253D}"
-    if [ -n "${loginURL}" ]; then
-        authResult=$(curl -s --interface ${interface} -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/61.0.3163.91 Safari/537.36" -e "${loginPageURL}" -b "EPORTAL_COOKIE_USERNAME=; EPORTAL_COOKIE_PASSWORD=; EPORTAL_COOKIE_SERVER=; EPORTAL_COOKIE_SERVER_NAME=; EPORTAL_AUTO_LAND=; EPORTAL_USER_GROUP=; EPORTAL_COOKIE_OPERATORPWD=;" -d "userId=${id}&password=${password}&service=${service}&queryString=${queryString}&operatorPwd=&operatorUserId=&validcode=&passwordEncrypt=false" -H "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8" -H "Content-Type: application/x-www-form-urlencoded; charset=UTF-8" "${loginURL}")
-        result=$(echo $authResult | sed -n 's/.*"result":"\([^"]*\)".*/\1/p')
-        if [ "$result" = "success" ]; then
-            echo -n "Login <${result}>"
-        else
-            message=$(echo $authResult | sed -n 's/.*"message":"\([^"]*\)".*/\1/p')
-            echo -n "Login <${result}> Message <${message}>"
-        fi
-    else
-        echo -n "Error: Login URL not found!"
+probeURL="http://www.google.cn/generate_204"
+loginURL="http://10.21.5.111/eportal/InterFace.do?method=login"
+
+get_query_string() {
+    headers=$(curl -sS -m 8 --interface "$interface" -D - -o /tmp/portal_probe.html "$probeURL")
+
+    portal_url=$(echo "$headers" | grep -i '^Location:' | head -n 1 | sed 's/^[Ll]ocation:[[:space:]]*//;s/\r$//')
+
+    if [ -z "$portal_url" ]; then
+        portal_url=$(grep -o 'http://[^"'"'"'<> ]*eportal/index.jsp?[^"'"'"'<> ]*' /tmp/portal_probe.html | head -n 1 | sed 's/&amp;/\&/g')
     fi
-fi
-echo " @ $(date +"%Y-%m-%d %H:%M:%S")"
 
-exit 0
+    if [ -z "$portal_url" ]; then
+        return 1
+    fi
+
+    queryString="${portal_url#*\?}"
+
+    if [ "$queryString" = "$portal_url" ]; then
+        return 1
+    fi
+
+    queryString=$(echo "$queryString" | sed 's/&amp;/\&/g')
+    return 0
+}
+
+# 只检测指定接口，不检测默认网关
+captiveReturnCode=$(curl -sS -m 5 --interface "$interface" -o /dev/null -w "%{http_code}" "$probeURL")
+
+if [ "$captiveReturnCode" = "204" ]; then
+    echo "Interface <$interface> has successfully certified! @ $(date +"%Y-%m-%d %H:%M:%S")"
+    exit 0
+fi
+
+echo "Interface <$interface> not certified, http_code=$captiveReturnCode"
+
+if ! get_query_string; then
+    echo "Get queryString failed @ $(date +"%Y-%m-%d %H:%M:%S")"
+    exit 1
+fi
+
+echo "queryString: $queryString"
+
+loginPageURL="http://10.21.5.111/eportal/index.jsp?${queryString}"
+
+q_encoded=$(echo "$queryString" | sed 's/&/%2526/g' | sed 's/=/%253D/g')
+
+authResult=$(curl -sS -m 10 --interface "$interface" \
+    -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" \
+    -e "$loginPageURL" \
+    -d "userId=${id}&password=${password}&service=${service}&queryString=${q_encoded}&operatorPwd=&operatorUserId=&validcode=&passwordEncrypt=false" \
+    "$loginURL")
+
+echo "Raw response: $authResult"
+
+result=$(echo "$authResult" | grep -o '"result":"[^"]*"' | cut -d'"' -f4)
+message=$(echo "$authResult" | grep -o '"message":"[^"]*"' | cut -d'"' -f4)
+
+if [ "$result" = "success" ]; then
+    echo "Login <success> @ $(date +"%Y-%m-%d %H:%M:%S")"
+else
+    echo "Login <${result:-failed}> Message <${message:-no_response}> @ $(date +"%Y-%m-%d %H:%M:%S")"
+fi

@@ -1,7 +1,9 @@
-# 锐捷Web认证脚本
-一个基于curl的认证脚本，用于认证校园网。
+# 锐捷认证脚本
+一个基于curl的认证脚本，用于认证宁波财经学院校园网。
+需要配置脚本中的id,password,interface
+id和password是校园网的账号密码，interface是接校园网的接口名称,如wan
 
-# RUN IN OPENWRT TERMINAL
+# 在终端中运行
 ```bash
 sh /etc/config/login.sh >> /tmp/login.log 2>&1
 ```
